@@ -1,245 +1,570 @@
-name: Windows.
-
+# Stage A: based on upstream v7.5.4 .github/workflows/win.yml.
+# Builds exact clean upstream source; fork's modifications are not compiled yet.
+name: XlongeGram A - Telegram x64 Release
 on:
-  push:
-    # Pushes to the canary or private-ci branches run their own workflows.
-    branches-ignore:
-      - public-canary
-      - private-canary
-      - 'private-ci/**'
-      - 'private-ci-*'
-      - 'win7-gate-*'
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '!docs/building-win*.md'
-      - 'changelog.txt'
-      - 'LEGAL'
-      - 'LICENSE'
-      - '.github/**'
-      - '!.github/workflows/win.yml'
-      - 'lib/xdg/**'
-      - 'snap/**'
-      - 'Telegram/build/docker/**'
-      - 'Telegram/Resources/uwp/**'
-      - 'Telegram/SourceFiles/platform/linux/**'
-      - 'Telegram/SourceFiles/platform/mac/**'
-      - 'Telegram/Telegram/**'
-      - 'Telegram/configure.sh'
-      - 'Telegram/Telegram.plist'
-  pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '!docs/building-win*.md'
-      - 'changelog.txt'
-      - 'LEGAL'
-      - 'LICENSE'
-      - '.github/**'
-      - '!.github/workflows/win.yml'
-      - 'lib/xdg/**'
-      - 'snap/**'
-      - 'Telegram/build/docker/**'
-      - 'Telegram/Resources/uwp/**'
-      - 'Telegram/SourceFiles/platform/linux/**'
-      - 'Telegram/SourceFiles/platform/mac/**'
-      - 'Telegram/Telegram/**'
-      - 'Telegram/configure.sh'
-      - 'Telegram/Telegram.plist'
-
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: xlongegram-stage-a-windows
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: be80088b699f1e9e3f1a1c1f9cc7302d97978441
+  CACHE_BASE: xlonge-be80088-x64-msvc1444-sdk26100-release-v1
+  CARGO_INCREMENTAL: '0'
 jobs:
-
-  windows:
-    name: Windows
-    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || ((github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-windows-latest-16' || 'windows-latest') }}
-
-    strategy:
-      matrix:
-        arch: [x64_x86, x64, arm64]
-        generator: ["", "Ninja Multi-Config"]
-
-    env:
-      UPLOAD_ARTIFACT: "true"
-      ONLY_CACHE: "false"
-      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
-
-    defaults:
-      run:
-        shell: cmd
-
+  preflight:
+    name: 0 - Check required repository secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Clean up preinstalled software.
+      - name: Validate secret format without displaying values
+        shell: bash
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+        run: |
+          if [[ ! "$API_ID" =~ ^[1-9][0-9]*$ || ! "$API_HASH" =~ ^[0-9a-fA-F]{32}$ ]]; then
+            echo "::error::Set valid API_ID and API_HASH in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          echo "Required secret format is valid."
+  core:
+    name: 1 - Core native libraries
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Prepare directories
+        shell: cmd
+        run: |
+          if not exist "%USERPROFILE%\TBuild\Libraries\win64" mkdir "%USERPROFILE%\TBuild\Libraries\win64"
+          if not exist "%USERPROFILE%\TBuild\ThirdParty" mkdir "%USERPROFILE%\TBuild\ThirdParty"
+          if not exist "%GITHUB_WORKSPACE%\TBuild" mklink /d "%GITHUB_WORKSPACE%\TBuild" "%USERPROFILE%\TBuild"
+          if not exist "%GITHUB_WORKSPACE%\TBuild\Libraries\win64" exit /b 1
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+      - name: Check complete dependency cache
+        id: final
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-post
+          lookup-only: true
+      - name: Free disk space on hosted runner
+        if: steps.final.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $before = (Get-PSDrive C).Free / 1GB
           Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
-          wsl --shutdown 2> $null
-          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
-          # The _Instances registry is how vswhere finds Visual Studio.
+          wsl --shutdown 2>$null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\Program Files\MySQL", "C:\Program Files\LLVM", "C:\vcpkg" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\PyPy* -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
-          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          Write-Host ("Disk free: {0:N1} GB" -f ((Get-PSDrive C).Free / 1GB))
           exit 0
-
-      - name: Prepare directories.
-        run: |
-          mkdir %userprofile%\TBuild\Libraries
-          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
-          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
-          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries${{ matrix.arch == 'x64' && '\win64' || '' }}>>%GITHUB_ENV%
-
-      - name: Get repository name.
-        shell: bash
-        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
-
-      - name: Clone.
+      - name: Restore dependency checkpoint
+        if: steps.final.outputs.cache-hit != 'true'
+        id: stage
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-core
+      - name: Checkout exact clean source
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with:
+          repository: telegramdesktop/tdesktop
+          ref: ${{ env.SOURCE_SHA }}
+          path: TBuild/tdesktop
           submodules: recursive
-          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
-
-      - name: First set up.
-        shell: bash
-        run: |
-          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
-          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
-          echo "SDK=$SDK" >> $GITHUB_ENV
-
-          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
-
-          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" >> CACHE_KEY.txt
-          echo "$SDK" >> CACHE_KEY.txt
-          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
-
-          echo "Configurate git for cherry-picks."
-          git config --global user.email "you@example.com"
-          git config --global user.name "Sample"
-
-      - name: Install VS 2026 Build Tools.
-        if: matrix.arch == 'arm64'
+          persist-credentials: false
+      - name: Python 3.10
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Native x64 compiler
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        with:
+          arch: x64
+          sdk: '10.0.26100.0'
+          toolset: '14.44'
+      - name: Verify toolchain
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $exe = Join-Path $env:RUNNER_TEMP 'vs_buildtools.exe'
-          Invoke-WebRequest -Uri https://aka.ms/vs/18/stable/vs_buildtools.exe -OutFile $exe
-          $p = Start-Process -FilePath $exe -Wait -PassThru -ArgumentList `
-            '--quiet','--wait','--norestart','--nocache', `
-            '--add','Microsoft.VisualStudio.Workload.VCTools', `
-            '--add','Microsoft.VisualStudio.Component.VC.Tools.ARM64', `
-            '--add','Microsoft.VisualStudio.Component.VC.ATL.ARM64'
-          Remove-Item $exe -Force -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { exit $p.ExitCode }
-
-      - uses: Eden-CI/msvc-dev-cmd@master
-        name: Native Tools Command Prompt.
-        with:
-          arch: ${{ matrix.arch }}
-          sdk: ${{ env.SDK }}
-          toolset: ${{ case(matrix.arch == 'arm64', '', '14.44') }}
-
-      - name: NuGet sources.
+          if ($env:Platform -ne 'x64') { throw 'Expected x64 native environment' }
+          if ($env:VCToolsVersion -notlike '14.44*') { throw "Expected MSVC 14.44, got $env:VCToolsVersion" }
+          if (-not (Test-Path (Join-Path $env:WindowsSdkDir 'Include\10.0.26100.0\um\Windows.h'))) { throw 'Missing SDK 10.0.26100.0' }
+          python --version
+          cmake --version
+          git config --global user.email ci@example.invalid
+          git config --global user.name "XlongeGram CI"
+          # Match upstream Windows CI debug-info workaround.
+          $raw = [char]36
+          Get-ChildItem "$env:ProgramFiles\CMake\share" -Filter Windows-MSVC.cmake -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            $file = $_.FullName
+            $lines = Get-Content -LiteralPath $file
+            $lines = $lines | ForEach-Object { if ($_ -like ('*CMAKE_' + $raw + '{lang}_FLAGS_DEBUG_INIT*')) { $_.Replace(($raw + '{_Zi}'),'') } else { $_ } }
+            Set-Content -LiteralPath $file -Value $lines -Encoding utf8
+          }
+      - name: NuGet sources
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: cmd
         run: |
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
-          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
-
-      - name: ThirdParty cache.
-        id: cache-third-party
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.TBUILD }}\ThirdParty
-          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-
-
-      - name: Libraries cache.
-        id: cache-libs
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.LibrariesPath }}
-          key: ${{ runner.OS }}-${{ matrix.arch }}-libs-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-${{ matrix.arch }}-libs-
-
-      - name: Libraries.
+          nuget sources Add -Source https://api.nuget.org/v3/index.json
+          exit /b 0
+      - name: Prepare selected dependency segment
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          XLONGE_PHASE: core
         run: |
-          set CARGO_INCREMENTAL=0
-          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-release silent
-
-      - name: Read configuration matrix.
+          # No source files are changed. Evaluate upstream prepare.py in memory,
+          # retaining its dependency ordering and per-stage cache checks.
+          @'
+          import os, pathlib, sys
+          script = (pathlib.Path(os.environ["TBUILD"]) / "tdesktop/Telegram/build/prepare/prepare.py").resolve()
+          source = script.read_text(encoding="utf-8")
+          needle = "    count = len(stages)\n    index = 0\n    for stage in stages:\n"
+          replacement = """    q = next(i for i, item in enumerate(stages) if item['name'].startswith('qt_'))
+              phase = os.environ['XLONGE_PHASE']
+              selected = {'core': stages[:q], 'qt': stages[q:q+1], 'post': stages[q+1:]}[phase]
+              if not selected:
+                  error('Empty dependency segment: ' + phase)
+              print('Dependency stages: ' + ', '.join(item['name'] for item in selected))
+              count = len(selected)
+              index = 0
+              for stage in selected:
+          """
+          if source.count(needle) != 1:
+              raise SystemExit("Upstream prepare.py changed: review the segment boundaries")
+          sys.argv = [str(script), "silent"]
+          sys.path.insert(0, str(script.parent))
+          exec(compile(source.replace(needle, replacement), str(script), "exec"), {"__name__":"__main__", "__file__":str(script)})
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save dependency checkpoint
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-core
+  qt:
+    name: 2 - Qt
+    needs: core
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Prepare directories
+        shell: cmd
+        run: |
+          if not exist "%USERPROFILE%\TBuild\Libraries\win64" mkdir "%USERPROFILE%\TBuild\Libraries\win64"
+          if not exist "%USERPROFILE%\TBuild\ThirdParty" mkdir "%USERPROFILE%\TBuild\ThirdParty"
+          if not exist "%GITHUB_WORKSPACE%\TBuild" mklink /d "%GITHUB_WORKSPACE%\TBuild" "%USERPROFILE%\TBuild"
+          if not exist "%GITHUB_WORKSPACE%\TBuild\Libraries\win64" exit /b 1
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+      - name: Check complete dependency cache
+        id: final
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-post
+          lookup-only: true
+      - name: Free disk space on hosted runner
+        if: steps.final.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2>$null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\Program Files\MySQL", "C:\Program Files\LLVM", "C:\vcpkg" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\PyPy* -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ("Disk free: {0:N1} GB" -f ((Get-PSDrive C).Free / 1GB))
+          exit 0
+      - name: Restore dependency checkpoint
+        if: steps.final.outputs.cache-hit != 'true'
+        id: stage
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-qt
+          restore-keys: |
+            ${{ env.CACHE_BASE }}-core
+      - name: Check previous cache
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          MATCHED: ${{ steps.stage.outputs.cache-matched-key }}
+        run: |
+          if ($env:MATCHED -ne "$env:CACHE_BASE-core") { throw 'Previous checkpoint missing. Rerun the full workflow and check Actions cache storage.' }
+      - name: Checkout exact clean source
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: ${{ env.SOURCE_SHA }}
+          path: TBuild/tdesktop
+          submodules: recursive
+          persist-credentials: false
+      - name: Python 3.10
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Native x64 compiler
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        with:
+          arch: x64
+          sdk: '10.0.26100.0'
+          toolset: '14.44'
+      - name: Verify toolchain
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          if ($env:Platform -ne 'x64') { throw 'Expected x64 native environment' }
+          if ($env:VCToolsVersion -notlike '14.44*') { throw "Expected MSVC 14.44, got $env:VCToolsVersion" }
+          if (-not (Test-Path (Join-Path $env:WindowsSdkDir 'Include\10.0.26100.0\um\Windows.h'))) { throw 'Missing SDK 10.0.26100.0' }
+          python --version
+          cmake --version
+          git config --global user.email ci@example.invalid
+          git config --global user.name "XlongeGram CI"
+          # Match upstream Windows CI debug-info workaround.
+          $raw = [char]36
+          Get-ChildItem "$env:ProgramFiles\CMake\share" -Filter Windows-MSVC.cmake -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            $file = $_.FullName
+            $lines = Get-Content -LiteralPath $file
+            $lines = $lines | ForEach-Object { if ($_ -like ('*CMAKE_' + $raw + '{lang}_FLAGS_DEBUG_INIT*')) { $_.Replace(($raw + '{_Zi}'),'') } else { $_ } }
+            Set-Content -LiteralPath $file -Value $lines -Encoding utf8
+          }
+      - name: NuGet sources
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json
+          exit /b 0
+      - name: Prepare selected dependency segment
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          XLONGE_PHASE: qt
+        run: |
+          # No source files are changed. Evaluate upstream prepare.py in memory,
+          # retaining its dependency ordering and per-stage cache checks.
+          @'
+          import os, pathlib, sys
+          script = (pathlib.Path(os.environ["TBUILD"]) / "tdesktop/Telegram/build/prepare/prepare.py").resolve()
+          source = script.read_text(encoding="utf-8")
+          needle = "    count = len(stages)\n    index = 0\n    for stage in stages:\n"
+          replacement = """    q = next(i for i, item in enumerate(stages) if item['name'].startswith('qt_'))
+              phase = os.environ['XLONGE_PHASE']
+              selected = {'core': stages[:q], 'qt': stages[q:q+1], 'post': stages[q+1:]}[phase]
+              if not selected:
+                  error('Empty dependency segment: ' + phase)
+              print('Dependency stages: ' + ', '.join(item['name'] for item in selected))
+              count = len(selected)
+              index = 0
+              for stage in selected:
+          """
+          if source.count(needle) != 1:
+              raise SystemExit("Upstream prepare.py changed: review the segment boundaries")
+          sys.argv = [str(script), "silent"]
+          sys.path.insert(0, str(script.parent))
+          exec(compile(source.replace(needle, replacement), str(script), "exec"), {"__name__":"__main__", "__file__":str(script)})
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save dependency checkpoint
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-qt
+  post:
+    name: 3 - Remaining dependencies
+    needs: qt
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Prepare directories
+        shell: cmd
+        run: |
+          if not exist "%USERPROFILE%\TBuild\Libraries\win64" mkdir "%USERPROFILE%\TBuild\Libraries\win64"
+          if not exist "%USERPROFILE%\TBuild\ThirdParty" mkdir "%USERPROFILE%\TBuild\ThirdParty"
+          if not exist "%GITHUB_WORKSPACE%\TBuild" mklink /d "%GITHUB_WORKSPACE%\TBuild" "%USERPROFILE%\TBuild"
+          if not exist "%GITHUB_WORKSPACE%\TBuild\Libraries\win64" exit /b 1
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+      - name: Check complete dependency cache
+        id: final
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-post
+          lookup-only: true
+      - name: Free disk space on hosted runner
+        if: steps.final.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2>$null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\Program Files\MySQL", "C:\Program Files\LLVM", "C:\vcpkg" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\PyPy* -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ("Disk free: {0:N1} GB" -f ((Get-PSDrive C).Free / 1GB))
+          exit 0
+      - name: Restore dependency checkpoint
+        if: steps.final.outputs.cache-hit != 'true'
+        id: stage
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-post
+          restore-keys: |
+            ${{ env.CACHE_BASE }}-qt
+      - name: Check previous cache
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          MATCHED: ${{ steps.stage.outputs.cache-matched-key }}
+        run: |
+          if ($env:MATCHED -ne "$env:CACHE_BASE-qt") { throw 'Previous checkpoint missing. Rerun the full workflow and check Actions cache storage.' }
+      - name: Checkout exact clean source
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: ${{ env.SOURCE_SHA }}
+          path: TBuild/tdesktop
+          submodules: recursive
+          persist-credentials: false
+      - name: Python 3.10
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Native x64 compiler
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        with:
+          arch: x64
+          sdk: '10.0.26100.0'
+          toolset: '14.44'
+      - name: Verify toolchain
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          if ($env:Platform -ne 'x64') { throw 'Expected x64 native environment' }
+          if ($env:VCToolsVersion -notlike '14.44*') { throw "Expected MSVC 14.44, got $env:VCToolsVersion" }
+          if (-not (Test-Path (Join-Path $env:WindowsSdkDir 'Include\10.0.26100.0\um\Windows.h'))) { throw 'Missing SDK 10.0.26100.0' }
+          python --version
+          cmake --version
+          git config --global user.email ci@example.invalid
+          git config --global user.name "XlongeGram CI"
+          # Match upstream Windows CI debug-info workaround.
+          $raw = [char]36
+          Get-ChildItem "$env:ProgramFiles\CMake\share" -Filter Windows-MSVC.cmake -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            $file = $_.FullName
+            $lines = Get-Content -LiteralPath $file
+            $lines = $lines | ForEach-Object { if ($_ -like ('*CMAKE_' + $raw + '{lang}_FLAGS_DEBUG_INIT*')) { $_.Replace(($raw + '{_Zi}'),'') } else { $_ } }
+            Set-Content -LiteralPath $file -Value $lines -Encoding utf8
+          }
+      - name: NuGet sources
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json
+          exit /b 0
+      - name: Prepare selected dependency segment
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          XLONGE_PHASE: post
+        run: |
+          # No source files are changed. Evaluate upstream prepare.py in memory,
+          # retaining its dependency ordering and per-stage cache checks.
+          @'
+          import os, pathlib, sys
+          script = (pathlib.Path(os.environ["TBUILD"]) / "tdesktop/Telegram/build/prepare/prepare.py").resolve()
+          source = script.read_text(encoding="utf-8")
+          needle = "    count = len(stages)\n    index = 0\n    for stage in stages:\n"
+          replacement = """    q = next(i for i, item in enumerate(stages) if item['name'].startswith('qt_'))
+              phase = os.environ['XLONGE_PHASE']
+              selected = {'core': stages[:q], 'qt': stages[q:q+1], 'post': stages[q+1:]}[phase]
+              if not selected:
+                  error('Empty dependency segment: ' + phase)
+              print('Dependency stages: ' + ', '.join(item['name'] for item in selected))
+              count = len(selected)
+              index = 0
+              for stage in selected:
+          """
+          if source.count(needle) != 1:
+              raise SystemExit("Upstream prepare.py changed: review the segment boundaries")
+          sys.argv = [str(script), "silent"]
+          sys.path.insert(0, str(script.parent))
+          exec(compile(source.replace(needle, replacement), str(script), "exec"), {"__name__":"__main__", "__file__":str(script)})
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prune completed libraries using upstream rules
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          ARTIFACT_NAME="Telegram"
-
-          ARCH=""
-          if [ -n "${{ matrix.arch }}" ]; then
-            case "${{ matrix.arch }}" in
-              x64_x86) ARCH="x86";;
-              arm64) ARCH="arm";;
-              *) ARCH="${{ matrix.arch }}";;
-            esac
-            echo "Architecture from matrix: $ARCH"
-            ARTIFACT_NAME="${ARTIFACT_NAME} ${{ matrix.arch }}"
-          fi
-
-          GENERATOR=""
-          if [ -n "${{ matrix.generator }}" ]; then
-            GENERATOR="-G \"${{ matrix.generator }}\""
-            echo "Generator from matrix: $GENERATOR"
-            ARTIFACT_NAME="${ARTIFACT_NAME} ${{ matrix.generator }}"
-          fi
-          echo "TDESKTOP_BUILD_GENERATOR=$GENERATOR" >> $GITHUB_ENV
-
-          [ -n "$GENERATOR" ] && ARCH=""
-          echo "TDESKTOP_BUILD_ARCH=$ARCH" >> $GITHUB_ENV
-
-          DEFINE=""
-          if [ -n "${{ matrix.defines }}" ]; then
-            DEFINE="-D ${{ matrix.defines }}=ON"
-            echo "Define from matrix: $DEFINE"
-            ARTIFACT_NAME="${ARTIFACT_NAME} ${{ matrix.defines }}"
-          fi
-          echo "TDESKTOP_BUILD_DEFINE=$DEFINE" >> $GITHUB_ENV
-
-          echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> $GITHUB_ENV
-
-          API="-D TDESKTOP_API_TEST=ON"
-          if [ $GITHUB_REF == 'refs/heads/nightly' ]; then
-            echo "Use the open credentials."
-            API="-D TDESKTOP_API_ID=611335 -D TDESKTOP_API_HASH=d524b414d21f4d37f08684c1df41ac9c"
-          fi
-          echo "TDESKTOP_BUILD_API=$API" >> $GITHUB_ENV
-
-      - name: Free up some disk space.
-        shell: bash
-        run: bash "$TBUILD/$REPO_NAME/Telegram/build/libraries_prune.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*'
-
-      - name: Telegram Desktop build.
-        if: env.ONLY_CACHE == 'false'
-        run: |
-          cd %TBUILD%\%REPO_NAME%\Telegram
-
-          call configure.bat ^
-          %TDESKTOP_BUILD_GENERATOR% ^
-          %TDESKTOP_BUILD_ARCH% ^
-          %TDESKTOP_BUILD_API% ^
-          -D CMAKE_CONFIGURATION_TYPES=Debug ^
-          -D CMAKE_COMPILE_WARNING_AS_ERROR=ON ^
-          -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
-          -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF ^
-          -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF ^
-          %TDESKTOP_BUILD_DEFINE%
-
-          cmake --build ..\out --config Debug --parallel
-
-      - name: Move artifact.
-        if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
-        run: |
-          set OUT=%TBUILD%\%REPO_NAME%\out\Debug
-          mkdir artifact
-          move %OUT%\Telegram.exe artifact/
-          move %OUT%\Updater.exe artifact/
-      - uses: actions/upload-artifact@v7
-        name: Upload artifact.
-        if: (env.UPLOAD_ARTIFACT == 'true') || (github.ref == 'refs/heads/nightly')
+          bash "$TBUILD/tdesktop/Telegram/build/libraries_prune.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*'
+      - name: Save dependency checkpoint
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: artifact\
-          retention-days: 1
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-post
+  release:
+    name: 4 - Telegram.exe x64 Release
+    needs: post
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Prepare directories
+        shell: cmd
+        run: |
+          if not exist "%USERPROFILE%\TBuild\Libraries\win64" mkdir "%USERPROFILE%\TBuild\Libraries\win64"
+          if not exist "%USERPROFILE%\TBuild\ThirdParty" mkdir "%USERPROFILE%\TBuild\ThirdParty"
+          if not exist "%GITHUB_WORKSPACE%\TBuild" mklink /d "%GITHUB_WORKSPACE%\TBuild" "%USERPROFILE%\TBuild"
+          if not exist "%GITHUB_WORKSPACE%\TBuild\Libraries\win64" exit /b 1
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+      - name: Free disk space on hosted runner
+        shell: pwsh
+        run: |
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2>$null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\Program Files\MySQL", "C:\Program Files\LLVM", "C:\vcpkg" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\PyPy* -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ("Disk free: {0:N1} GB" -f ((Get-PSDrive C).Free / 1GB))
+          exit 0
+      - name: Restore complete dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            TBuild/ThirdParty
+            TBuild/Libraries/win64
+          key: ${{ env.CACHE_BASE }}-post
+          fail-on-cache-miss: true
+      - name: Checkout exact clean source
+        uses: actions/checkout@v7
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: ${{ env.SOURCE_SHA }}
+          path: TBuild/tdesktop
+          submodules: recursive
+          persist-credentials: false
+      - name: Python 3.10
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Native x64 compiler
+        uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        with:
+          arch: x64
+          sdk: '10.0.26100.0'
+          toolset: '14.44'
+      - name: Verify toolchain
+        shell: pwsh
+        run: |
+          if ($env:Platform -ne 'x64') { throw 'Expected x64 native environment' }
+          if ($env:VCToolsVersion -notlike '14.44*') { throw "Expected MSVC 14.44, got $env:VCToolsVersion" }
+          if (-not (Test-Path (Join-Path $env:WindowsSdkDir 'Include\10.0.26100.0\um\Windows.h'))) { throw 'Missing SDK 10.0.26100.0' }
+          python --version
+          cmake --version
+          git config --global user.email ci@example.invalid
+          git config --global user.name "XlongeGram CI"
+          # Match upstream Windows CI debug-info workaround.
+          $raw = [char]36
+          Get-ChildItem "$env:ProgramFiles\CMake\share" -Filter Windows-MSVC.cmake -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            $file = $_.FullName
+            $lines = Get-Content -LiteralPath $file
+            $lines = $lines | ForEach-Object { if ($_ -like ('*CMAKE_' + $raw + '{lang}_FLAGS_DEBUG_INIT*')) { $_.Replace(($raw + '{_Zi}'),'') } else { $_ } }
+            Set-Content -LiteralPath $file -Value $lines -Encoding utf8
+          }
+      - name: NuGet sources
+        shell: cmd
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json
+          exit /b 0
+      - name: Configure and build Release
+        shell: cmd
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+        run: |
+          @echo off
+          python -c "import os,re,sys; sys.exit(0 if re.fullmatch('[1-9][0-9]*',os.getenv('API_ID','')) and re.fullmatch('[a-fA-F0-9]{32}',os.getenv('API_HASH','')) else 1)"
+          if errorlevel 1 (
+            echo Missing or invalid API_ID and API_HASH repository secrets.
+            exit /b 1
+          )
+          cd /d "%TBUILD%\tdesktop\Telegram"
+          call configure.bat x64 ^
+            -D TDESKTOP_API_TEST=OFF ^
+            -D TDESKTOP_API_ID=%API_ID% ^
+            -D TDESKTOP_API_HASH=%API_HASH% ^
+            -D CMAKE_CONFIGURATION_TYPES=Release ^
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+            -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF
+          if errorlevel 1 exit /b 1
+          set "API_ID="
+          set "API_HASH="
+          cmake --build ..\out --config Release --parallel
+          if errorlevel 1 exit /b 1
+      - name: Verify x64 PE and collect artifact
+        shell: pwsh
+        run: |
+          $src = Join-Path $env:TBUILD 'tdesktop'
+          $exe = Join-Path $src 'out\Release\Telegram.exe'
+          if (-not (Test-Path $exe -PathType Leaf)) { throw 'Expected Release Telegram.exe missing' }
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+          try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Not an MZ executable' }
+            $reader.BaseStream.Position = 0x3C
+            $pe = $reader.ReadUInt32()
+            $reader.BaseStream.Position = $pe
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE signature' }
+            if ($reader.ReadUInt16() -ne 0x8664) { throw 'Executable is not AMD64/x64' }
+          } finally { $reader.Dispose() }
+          New-Item -ItemType Directory -Force artifact | Out-Null
+          Copy-Item -LiteralPath $exe -Destination artifact/Telegram.exe
+          Copy-Item -LiteralPath (Join-Path $src 'LICENSE') -Destination artifact/LICENSE
+          Copy-Item -LiteralPath (Join-Path $src 'LEGAL') -Destination artifact/LEGAL
+          $hash = (Get-FileHash artifact/Telegram.exe -Algorithm SHA256).Hash
+          "SHA256: $hash" | Set-Content artifact/SHA256.txt
+          @("Source: https://github.com/telegramdesktop/tdesktop/commit/$env:SOURCE_SHA", "Configuration: x64 Release", "PE architecture verified: AMD64", "GUI/login not tested") | Set-Content artifact/BUILD-INFO.txt
+      - name: Upload Telegram.exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: Telegram-x64-Release
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 7
