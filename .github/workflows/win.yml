@@ -127,6 +127,20 @@ jobs:
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Source https://api.nuget.org/v3/index.json
           exit /b 0
+      - name: Install and verify Qt Jom
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'jom.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'qt-jom'
+          Invoke-WebRequest -Uri 'https://download.qt.io/official_releases/jom/jom.zip' -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+          $jom = Get-ChildItem -LiteralPath $destination -Filter 'jom.exe' -File -Recurse | Select-Object -First 1
+          if (-not $jom) { throw 'Qt Jom archive did not contain jom.exe' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $jom.DirectoryName -Encoding utf8
+          $env:PATH = "$($jom.DirectoryName);$env:PATH"
+          Get-Command jom.exe -ErrorAction Stop | Select-Object -ExpandProperty Source
       - name: Prepare selected dependency segment
         if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         shell: pwsh
@@ -265,6 +279,20 @@ jobs:
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Source https://api.nuget.org/v3/index.json
           exit /b 0
+      - name: Install and verify Qt Jom
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'jom.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'qt-jom'
+          Invoke-WebRequest -Uri 'https://download.qt.io/official_releases/jom/jom.zip' -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+          $jom = Get-ChildItem -LiteralPath $destination -Filter 'jom.exe' -File -Recurse | Select-Object -First 1
+          if (-not $jom) { throw 'Qt Jom archive did not contain jom.exe' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $jom.DirectoryName -Encoding utf8
+          $env:PATH = "$($jom.DirectoryName);$env:PATH"
+          Get-Command jom.exe -ErrorAction Stop | Select-Object -ExpandProperty Source
       - name: Prepare selected dependency segment
         if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         shell: pwsh
@@ -403,6 +431,20 @@ jobs:
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Source https://api.nuget.org/v3/index.json
           exit /b 0
+      - name: Install and verify Qt Jom
+        if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'jom.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'qt-jom'
+          Invoke-WebRequest -Uri 'https://download.qt.io/official_releases/jom/jom.zip' -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+          $jom = Get-ChildItem -LiteralPath $destination -Filter 'jom.exe' -File -Recurse | Select-Object -First 1
+          if (-not $jom) { throw 'Qt Jom archive did not contain jom.exe' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $jom.DirectoryName -Encoding utf8
+          $env:PATH = "$($jom.DirectoryName);$env:PATH"
+          Get-Command jom.exe -ErrorAction Stop | Select-Object -ExpandProperty Source
       - name: Prepare selected dependency segment
         if: steps.final.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         shell: pwsh
